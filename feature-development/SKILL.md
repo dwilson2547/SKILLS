@@ -31,9 +31,33 @@ conversation, not a spec document and not subagents.
 If you discover mid-implementation that this applies, stop and raise it then. That is not a
 failure; continuing quietly is.
 
+### Trace every input to its producer
+
+For each value the change *consumes* — a counter, a callback or state event, a protocol or file
+line, shared/global state, a field another service writes — open the code that produces it and
+write down, in a line each:
+
+- **what it counts or means**, exactly (frames only? events too? attempts or successes?);
+- **when it resets or changes**, and who else writes it (another capture, a retry loop, a restart);
+- **its boundaries and ordering** relative to what you pair it with (which window, which message,
+  before or after the reset);
+- **what happens when it is missing**: lost, late, duplicated, or arriving before a baseline exists.
+
+Put these notes in the PR description. Do this before coding: every assumption you skip here is a
+bug a reviewer finds later. (2026-11-29, CANStream link diagnostics: five bugs in one PR — a
+callback fired per attempt read as per reconnect, a protocol line's window boundary assumed, a
+publisher counter that also counted anchors, shared status reset by the next capture — every one
+answered by five minutes in the producer's code, which was read only after review.)
+
 ## Step 2 — Implement
 
 Write the code directly. No intermediate documents, no staging work in notes or handoff docs.
+
+**Write the scenario tests from the step-1 producer notes first** — one per reset, boundary,
+retry, loss or lifecycle case (e.g. "the line after STAT counts in the next window", "retries are
+not reconnects", "a stop then immediate start keeps the first drive's counts"). Tests that only
+check your arithmetic on inputs you made up from your own assumptions verify nothing those
+assumptions got wrong.
 
 Do the work yourself. Delegating to a subagent costs a cold start and re-derivation of context you
 already hold — only worth it for genuinely independent, parallelisable work.
@@ -47,6 +71,13 @@ checking that the new code works while never checking what it sits next to — t
 sibling config, the hook it shadows, the integration it feeds. Name explicitly what you verified
 and what you did not.
 
+## Step 3b — Review your own diff before anyone else sees it
+
+Before opening a PR (or reporting the work done when there is no PR), run the `code-review` skill
+on the branch or diff at **medium** effort, fix what is real, and re-run the step-3 check. The
+user and any outside reviewer should see the second draft, not the first. Note in the PR that the
+self-review ran and what it changed. Skip only for a single focused edit with no consumed inputs.
+
 ## Step 4 — Completion checklist
 
 Do not report the task complete until every line below is true. State each one:
@@ -54,6 +85,7 @@ Do not report the task complete until every line below is true. State each one:
 1. **Every file in the step-1 list** is either modified as intended, or explicitly named as dropped
    and why.
 2. **The step-3 check ran**, and you can name it and its actual result — not "should work."
+   The step-3b self-review ran (or was legitimately skipped), and its fixes are in.
 3. **Nothing crept in beyond what step 1 scoped.** If the change grew, say so.
 4. **The working tree is committed** (CONVENTIONS.md §9 — commit even if unfinished; a WIP commit
    beats a dirty tree) and pushed.
