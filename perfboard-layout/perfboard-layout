@@ -1,0 +1,1127 @@
+#!/usr/bin/env python3
+"""
+perfboard-layout — Declarative 2.54mm perfboard layout designer, DRC verifier,
+orthogonal A* router, and Top / Mirrored-Solder PNG diagram renderer.
+"""
+import argparse
+import copy
+import heapq
+import json
+import os
+import sys
+from collections import deque
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont
+
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
+
+class DRCError(RuntimeError):
+    """Raised when a perfboard layout violates a design rule."""
+
+
+CARDINAL_CW = ["N", "E", "S", "W"]
+DIAG_CW = ["NE", "SE", "SW", "NW"]
+
+# Built-in breakout module presets defined in 0-degree canonical orientation
+# relative to anchor pin (0, 0).
+PRESETS = {
+    "xiao-esp32c6": {
+        "title": "Seeed XIAO ESP32-C6",
+        "subtitle": "Dual 7-Pin Headers (6-col spacing)",
+        "border_hex": "#4fc3f7",
+        "fill_rgba": [22, 60, 80, 95],
+        "rel_box": [-0.45, -0.45, 6.45, 6.45],
+        "rel_banner": [3.0, 5.65],
+        "banner_title": "XIAO ESP32-C6",
+        "rel_overhangs": [
+            {
+                "rel_box": [1.7, -0.82, 4.3, -0.32],
+                "label_0": "USB-C PORT (NORTH)",
+                "label_90": "USB-C PORT (EAST)",
+                "label_180": "USB-C PORT (SOUTH)",
+                "label_270": "USB-C PORT (WEST)",
+            }
+        ],
+        "pins": [
+            {"id": "D0", "dc": 0, "dr": 0, "label": "D0", "color": "#ff6d00", "pos": "N"},
+            {"id": "D1", "dc": 0, "dr": 1, "label": "D1", "color": "#ff4081", "pos": "S"},
+            {"id": "D2", "dc": 0, "dr": 2, "label": "D2", "color": "#a1887f", "pos": "E"},
+            {"id": "D3", "dc": 0, "dr": 3, "label": "D3", "color": "#e040fb", "pos": "W"},
+            {"id": "D4", "dc": 0, "dr": 4, "label": "D4", "color": "#00e5ff", "pos": "W"},
+            {"id": "D5", "dc": 0, "dr": 5, "label": "D5", "color": "#1de9b6", "pos": "W"},
+            {"id": "D6", "dc": 0, "dr": 6, "label": "D6(NC)", "color": "#78909c", "pos": "S", "nc": True},
+            {"id": "5V", "dc": 6, "dr": 0, "label": "5V", "color": "#ff3b30", "pos": "N"},
+            {"id": "GND", "dc": 6, "dr": 1, "label": "GND", "color": "#2979ff", "pos": "S"},
+            {"id": "3V3", "dc": 6, "dr": 2, "label": "3V3", "color": "#ffab00", "pos": "E"},
+            {"id": "D10", "dc": 6, "dr": 3, "label": "D10", "color": "#d500f9", "pos": "W"},
+            {"id": "D9", "dc": 6, "dr": 4, "label": "D9", "color": "#c6ff00", "pos": "W"},
+            {"id": "D8", "dc": 6, "dr": 5, "label": "D8", "color": "#76ff03", "pos": "W"},
+            {"id": "D7", "dc": 6, "dr": 6, "label": "D7(NC)", "color": "#78909c", "pos": "S", "nc": True},
+        ],
+    },
+    "gy-bno08x": {
+        "title": "GY-BNO08X IMU (BNO085)",
+        "subtitle": "10-Pin Header",
+        "border_hex": "#ce93d8",
+        "fill_rgba": [74, 35, 90, 95],
+        "rel_box": [-0.45, -2.42, 9.45, 0.45],
+        "rel_banner": [5.0, -1.25],
+        "banner_title": "GY-BNO08X IMU",
+        "rel_overhangs": [],
+        "pins": [
+            {"id": "VCC", "dc": 0, "dr": 0, "label": "VCC", "color": "#ff3b30", "pos": "W"},
+            {"id": "GND", "dc": 1, "dr": 0, "label": "GND", "color": "#2979ff", "pos": "W"},
+            {"id": "SCL", "dc": 2, "dr": 0, "label": "SCL", "color": "#1de9b6", "pos": "S"},
+            {"id": "SDA", "dc": 3, "dr": 0, "label": "SDA", "color": "#00e5ff", "pos": "S"},
+            {"id": "ADO", "dc": 4, "dr": 0, "label": "ADO", "color": "#ffab00", "pos": "W"},
+            {"id": "CS", "dc": 5, "dr": 0, "label": "CS(NC)", "color": "#546e7a", "pos": "S", "nc": True},
+            {"id": "INT", "dc": 6, "dr": 0, "label": "INT", "color": "#e040fb", "pos": "S"},
+            {"id": "RST", "dc": 7, "dr": 0, "label": "RST", "color": "#ffab00", "pos": "E"},
+            {"id": "PS1", "dc": 8, "dr": 0, "label": "PS1", "color": "#2979ff", "pos": "N"},
+            {"id": "PS0", "dc": 9, "dr": 0, "label": "PS0", "color": "#2979ff", "pos": "S"},
+        ],
+    },
+    "max-m10s": {
+        "title": "u-blox MAX-M10S GPS",
+        "subtitle": "5-Pin Header",
+        "border_hex": "#aed581",
+        "fill_rgba": [38, 70, 36, 95],
+        "rel_box": [-4.35, -0.45, 0.45, 4.45],
+        "rel_banner": [-2.2, 4.05],
+        "banner_title": "MAX-M10S GPS",
+        "rel_overhangs": [],
+        "pins": [
+            {"id": "PPS", "dc": 0, "dr": 0, "label": "GPS PPS", "color": "#d500f9", "pos": "N"},
+            {"id": "RX", "dc": 0, "dr": 1, "label": "GPS RX", "color": "#c6ff00", "pos": "E"},
+            {"id": "TX", "dc": 0, "dr": 2, "label": "GPS TX", "color": "#76ff03", "pos": "E"},
+            {"id": "GND", "dc": 0, "dr": 3, "label": "GPS GND", "color": "#2979ff", "pos": "E"},
+            {"id": "VCC", "dc": 0, "dr": 4, "label": "GPS VCC", "color": "#ff3b30", "pos": "S"},
+        ],
+    },
+    "cjmcu-1051": {
+        "title": "CJMCU-1051 (TJA1051)",
+        "subtitle": "8-Pin Header",
+        "border_hex": "#ffb74d",
+        "fill_rgba": [85, 53, 25, 95],
+        "rel_box": [-0.45, -0.45, 3.35, 7.45],
+        "rel_banner": [1.5, 6.65],
+        "banner_title": "TJA1051",
+        "rel_overhangs": [],
+        "pins": [
+            {"id": "VCC", "dc": 0, "dr": 0, "label": "CAN VCC", "color": "#ff3b30", "pos": "N"},
+            {"id": "GND", "dc": 0, "dr": 1, "label": "CAN GND", "color": "#2979ff", "pos": "W"},
+            {"id": "CTX", "dc": 0, "dr": 2, "label": "CTX", "color": "#ff6d00", "pos": "W"},
+            {"id": "CRX", "dc": 0, "dr": 3, "label": "CRX 5V", "color": "#ff80ab", "pos": "W"},
+            {"id": "CANH", "dc": 0, "dr": 4, "label": "CANH", "color": "#ffee58", "pos": "W"},
+            {"id": "CANL", "dc": 0, "dr": 5, "label": "CANL", "color": "#00e676", "pos": "W"},
+            {"id": "S", "dc": 0, "dr": 6, "label": "CAN S", "color": "#a1887f", "pos": "W"},
+            {"id": "NC", "dc": 0, "dr": 7, "label": "NC", "color": "#78909c", "pos": "S", "nc": True},
+        ],
+    },
+    "mini-buck-3pin": {
+        "title": "Mini 12V->5V Buck",
+        "subtitle": "3-Pin Step-Down",
+        "border_hex": "#f48fb1",
+        "fill_rgba": [80, 30, 55, 95],
+        "rel_box": [-2.45, -0.35, 0.45, 2.35],
+        "rel_banner": [-1.2, 1.85],
+        "banner_title": "12V->5V Buck",
+        "rel_overhangs": [],
+        "pins": [
+            {"id": "IN+", "dc": 0, "dr": 0, "label": "BK IN+", "color": "#f50057", "pos": "N"},
+            {"id": "GND", "dc": 0, "dr": 1, "label": "BK GND", "color": "#2979ff", "pos": "N"},
+            {"id": "OUT+", "dc": 0, "dr": 2, "label": "BK 5V+", "color": "#ff3b30", "pos": "S"},
+        ],
+    },
+}
+
+
+def rot_vec(dc, dr, deg):
+    """Rotate (dc, dr) clockwise on screen coordinates (+c right, +r down)."""
+    deg = deg % 360
+    if deg == 0:
+        return (dc, dr)
+    if deg == 90:
+        return (-dr, dc)
+    if deg == 180:
+        return (-dc, -dr)
+    if deg == 270:
+        return (dr, -dc)
+    raise ValueError(f"Unsupported rotation {deg}; must be 0, 90, 180, or 270")
+
+
+def rot_pos(pos, deg):
+    """Rotate cardinal/diagonal label position clockwise."""
+    steps = (deg % 360) // 90
+    if pos in CARDINAL_CW:
+        return CARDINAL_CW[(CARDINAL_CW.index(pos) + steps) % 4]
+    if pos in DIAG_CW:
+        return DIAG_CW[(DIAG_CW.index(pos) + steps) % 4]
+    return pos
+
+
+def rot_box(rel_box, anchor, deg):
+    ac, ar = anchor
+    c1, r1 = rot_vec(rel_box[0], rel_box[1], deg)
+    c2, r2 = rot_vec(rel_box[2], rel_box[3], deg)
+    return [
+        round(ac + min(c1, c2), 3),
+        round(ar + min(r1, r2), 3),
+        round(ac + max(c1, c2), 3),
+        round(ar + max(r1, r2), 3),
+    ]
+
+
+def hex_to_rgba(h, alpha=255):
+    h = h.lstrip("#")
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), alpha)
+
+
+def expand_seg(p1, p2):
+    c1, r1 = int(p1[0]), int(p1[1])
+    c2, r2 = int(p2[0]), int(p2[1])
+    if c1 != c2 and r1 != r2:
+        raise DRCError(f"Non-orthogonal segment ({c1}, {r1}) -> ({c2}, {r2})")
+    if c1 == c2:
+        step = 1 if r2 >= r1 else -1
+        return [(c1, r) for r in range(r1, r2 + step, step)]
+    step = 1 if c2 >= c1 else -1
+    return [(c, r1) for c in range(c1, c2 + step, step)]
+
+
+def load_spec_file(path):
+    with open(path, "r", encoding="utf-8") as f:
+        text = f.read()
+    if path.endswith((".yaml", ".yml")):
+        if yaml is None:
+            raise RuntimeError("PyYAML is required to read .yaml files")
+        data = yaml.safe_load(text)
+    else:
+        data = json.loads(text)
+    data["_base_dir"] = os.path.dirname(os.path.abspath(path))
+    return data
+
+
+def normalize_spec(raw_spec):
+    """Expand presets, pins, modules, overhangs, axial components, and nets."""
+    spec = copy.deepcopy(raw_spec)
+    base_dir = spec.get("_base_dir", os.getcwd())
+    board = spec.get("board", {})
+    cols = int(board.get("cols", 20))
+    rows = int(board.get("rows", 14))
+    title = board.get("title", f"Perfboard Layout ({cols}×{rows})")
+    subtitle_top = board.get(
+        "subtitle_top",
+        f"TOP / COMPONENT-SIDE VIEW (Col 1 -> Col {cols} Left-to-Right, Row 1 -> Row {rows} Top-to-Bottom)",
+    )
+    subtitle_solder = board.get(
+        "subtitle_solder",
+        f"BOTTOM / SOLDER-SIDE VIEW (Horizontally Mirrored: Col {cols} -> Col 1 Left-to-Right for Direct Bench Soldering)",
+    )
+
+    photo_dir = spec.get("photo_dir", "")
+    if photo_dir and not os.path.isabs(photo_dir):
+        photo_dir = os.path.normpath(os.path.join(base_dir, photo_dir))
+
+    pins = {}
+    modules = []
+    overhangs = list(spec.get("overhangs", []))
+
+    for m in spec.get("modules", []):
+        preset_name = m.get("preset")
+        rot = int(m.get("rotation", 0))
+        if preset_name:
+            if preset_name not in PRESETS:
+                raise ValueError(f"Unknown module preset '{preset_name}'. Valid: {sorted(PRESETS)}")
+            pdef = PRESETS[preset_name]
+            anchor = m.get("anchor")
+            if not anchor or len(anchor) != 2:
+                raise ValueError(f"Module using preset '{preset_name}' requires 'anchor': [col, row]")
+            ac, ar = int(anchor[0]), int(anchor[1])
+            box = m.get("box") or rot_box(pdef["rel_box"], (ac, ar), rot)
+            bmc, bmr = rot_vec(pdef["rel_banner"][0], pdef["rel_banner"][1], rot)
+            banner_pos = m.get("banner_pos") or [round(ac + bmc, 3), round(ar + bmr, 3)]
+            btitle = m.get("banner_title") or (
+                f"{pdef['banner_title']} ({rot}°)" if rot else pdef["banner_title"]
+            )
+
+            pin_overrides = m.get("pin_overrides", {})
+            mod_pin_coords = []
+            for p in pdef["pins"]:
+                dc, dr = rot_vec(p["dc"], p["dr"], rot)
+                pc, pr = ac + dc, ar + dr
+                mod_pin_coords.append((pc, pr))
+                ov = pin_overrides.get(p["id"], pin_overrides.get(f"{pc},{pr}", {}))
+                lbl = ov.get("label", p["label"])
+                col_hex = ov.get("color", p["color"])
+                pos = ov.get("pos", rot_pos(p["pos"], rot))
+                is_nc = ov.get("nc", p.get("nc", False) or "(NC)" in lbl or lbl == "NC")
+                pins[(pc, pr)] = {
+                    "id": p["id"],
+                    "label": lbl,
+                    "color": col_hex,
+                    "pos": pos,
+                    "nc": bool(is_nc),
+                    "module": m.get("title", pdef["title"]),
+                }
+
+            cs = [c for c, _ in mod_pin_coords]
+            rs = [r for _, r in mod_pin_coords]
+            default_bsub = (
+                f"Pins: C{min(cs)}..C{max(cs)}, R{min(rs)}"
+                if min(rs) == max(rs)
+                else f"Pins: C{min(cs)}, R{min(rs)}..R{max(rs)}"
+                if min(cs) == max(cs)
+                else f"Pins: C{min(cs)} & C{max(cs)}, R{min(rs)}..R{max(rs)}"
+            )
+            bsub = m.get("banner_subtitle", default_bsub)
+
+            for oh in pdef.get("rel_overhangs", []):
+                oh_box = rot_box(oh["rel_box"], (ac, ar), rot)
+                oh_lbl = oh.get(f"label_{rot}", oh.get("label_0", "OVERHANG"))
+                overhangs.append({"box": oh_box, "label": oh_lbl})
+
+            modules.append({
+                "box": box,
+                "title": m.get("title", pdef["title"]),
+                "subtitle": m.get("subtitle", pdef["subtitle"]),
+                "border_hex": m.get("border_hex", pdef["border_hex"]),
+                "fill_rgba": tuple(m.get("fill_rgba", pdef["fill_rgba"])),
+                "photo": m.get("photo"),
+                "photo_rot": int(m.get("photo_rot", rot)),
+                "banner_pos": banner_pos,
+                "banner_title": btitle,
+                "banner_subtitle": bsub,
+            })
+        else:
+            box = m["box"]
+            modules.append({
+                "box": [float(x) for x in box],
+                "title": m.get("title", "Module"),
+                "subtitle": m.get("subtitle", ""),
+                "border_hex": m.get("border_hex", "#90caf9"),
+                "fill_rgba": tuple(m.get("fill_rgba", [30, 50, 70, 95])),
+                "photo": m.get("photo"),
+                "photo_rot": int(m.get("photo_rot", rot)),
+                "banner_pos": m.get("banner_pos", [(box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0]),
+                "banner_title": m.get("banner_title", m.get("title", "Module")),
+                "banner_subtitle": m.get("banner_subtitle", m.get("subtitle", "")),
+            })
+            for p in m.get("pins", []):
+                pc, pr = int(p["at"][0]), int(p["at"][1])
+                lbl = p["label"]
+                pins[(pc, pr)] = {
+                    "id": p.get("id", lbl),
+                    "label": lbl,
+                    "color": p.get("color", "#eceff1"),
+                    "pos": p.get("pos", "N"),
+                    "nc": bool(p.get("nc", "(NC)" in lbl or lbl == "NC")),
+                    "module": m.get("title", "Module"),
+                }
+
+    raw_pins = spec.get("pins", {})
+    if isinstance(raw_pins, dict):
+        for k, v in raw_pins.items():
+            c_str, r_str = k.split(",")
+            pt = (int(c_str.strip()), int(r_str.strip()))
+            if isinstance(v, (list, tuple)):
+                lbl, col_hex, pos = v[0], v[1], v[2]
+                is_nc = len(v) > 3 and bool(v[3])
+            else:
+                lbl = v["label"]
+                col_hex = v.get("color", "#eceff1")
+                pos = v.get("pos", "N")
+                is_nc = v.get("nc", "(NC)" in lbl or lbl == "NC")
+            prev = pins.get(pt, {})
+            pins[pt] = {
+                "id": v.get("id", prev.get("id", lbl)) if isinstance(v, dict) else prev.get("id", lbl),
+                "label": lbl,
+                "color": col_hex,
+                "pos": pos,
+                "nc": bool(is_nc),
+                "module": prev.get("module", "Board"),
+            }
+    elif isinstance(raw_pins, list):
+        for v in raw_pins:
+            pt = (int(v["at"][0]), int(v["at"][1]))
+            lbl = v["label"]
+            prev = pins.get(pt, {})
+            pins[pt] = {
+                "id": v.get("id", prev.get("id", lbl)),
+                "label": lbl,
+                "color": v.get("color", "#eceff1"),
+                "pos": v.get("pos", "N"),
+                "nc": bool(v.get("nc", "(NC)" in lbl or lbl == "NC")),
+                "module": prev.get("module", "Board"),
+            }
+
+    axial_components = []
+    for ax in spec.get("axial_components", []):
+        axial_components.append({
+            "from": (int(ax["from"][0]), int(ax["from"][1])),
+            "to": (int(ax["to"][0]), int(ax["to"][1])),
+            "label": ax["label"],
+            "color": ax.get("color", "#90caf9"),
+        })
+
+    nets = []
+    for n in spec.get("nets", []):
+        tracks = []
+        for poly in n.get("tracks", []):
+            tracks.append([(int(pt[0]), int(pt[1])) for pt in poly])
+        connect = [(int(pt[0]), int(pt[1])) for pt in n.get("connect", [])]
+        nets.append({
+            "id": n["id"],
+            "color": n.get("color", "#00e5ff"),
+            "description": n.get("description", n["id"]),
+            "tracks": tracks,
+            "connect": connect,
+        })
+
+    return {
+        "cols": cols,
+        "rows": rows,
+        "title": title,
+        "subtitle_top": subtitle_top,
+        "subtitle_solder": subtitle_solder,
+        "photo_dir": photo_dir,
+        "modules": modules,
+        "overhangs": overhangs,
+        "pins": pins,
+        "axial_components": axial_components,
+        "nets": nets,
+    }
+
+
+def check_in_bounds(pt, cols, rows, context):
+    c, r = pt
+    if not (1 <= c <= cols and 1 <= r <= rows):
+        raise DRCError(f"{context} coordinate ({c}, {r}) is out of board bounds (1..{cols}, 1..{rows})")
+
+
+def verify_drc(norm_spec):
+    """Run Design Rule Checks on a normalized layout spec."""
+    cols = norm_spec["cols"]
+    rows = norm_spec["rows"]
+    pins = norm_spec["pins"]
+    nets = norm_spec["nets"]
+
+    for pt, pinfo in pins.items():
+        check_in_bounds(pt, cols, rows, f"Pin '{pinfo['label']}'")
+
+    for ax in norm_spec["axial_components"]:
+        check_in_bounds(ax["from"], cols, rows, f"Axial '{ax['label']}' start")
+        check_in_bounds(ax["to"], cols, rows, f"Axial '{ax['label']}' end")
+
+    # Map pin ownership from explicit net 'connect' lists
+    pin_owner = {}
+    for net in nets:
+        for pt in net["connect"]:
+            check_in_bounds(pt, cols, rows, f"Net '{net['id']}' connect pin")
+            if pt in pin_owner and pin_owner[pt] != net["id"]:
+                raise DRCError(f"Pin {pt} is claimed by both net '{pin_owner[pt]}' and '{net['id']}'")
+            pin_owner[pt] = net["id"]
+
+    occupied = {}
+    for net in nets:
+        net_id = net["id"]
+        net_connect_set = set(net["connect"])
+        net_pads = set()
+        adj = {}
+        for poly in net["tracks"]:
+            if len(poly) < 2:
+                raise DRCError(f"Net '{net_id}' has a degenerate track with fewer than 2 points: {poly}")
+            for i in range(len(poly) - 1):
+                seg_pts = expand_seg(poly[i], poly[i + 1])
+                for j, pt in enumerate(seg_pts):
+                    check_in_bounds(pt, cols, rows, f"Net '{net_id}' track")
+                    if pt in occupied and occupied[pt] != net_id:
+                        raise DRCError(f"DRC conflict at {pt}: net '{occupied[pt]}' crosses/shorts net '{net_id}'")
+                    if pt in pins and pins[pt]["nc"]:
+                        raise DRCError(f"DRC conflict at {pt}: net '{net_id}' touches NC pin '{pins[pt]['label']}'")
+                    if pt in pin_owner and pin_owner[pt] != net_id:
+                        raise DRCError(
+                            f"DRC conflict at {pt}: net '{net_id}' touches pin belonging to net '{pin_owner[pt]}'"
+                        )
+                    if net_connect_set and pt in pins and pt not in net_connect_set:
+                        raise DRCError(
+                            f"DRC conflict at {pt}: net '{net_id}' touches unrelated pin '{pins[pt]['label']}'"
+                        )
+                    occupied[pt] = net_id
+                    net_pads.add(pt)
+                    adj.setdefault(pt, set())
+                    if j > 0:
+                        prev_pt = seg_pts[j - 1]
+                        adj[pt].add(prev_pt)
+                        adj[prev_pt].add(pt)
+
+        # Verify connectivity if 'connect' endpoints are specified
+        if net["connect"]:
+            missing = [pt for pt in net["connect"] if pt not in net_pads]
+            if missing:
+                raise DRCError(f"Net '{net_id}' has unconnected target pins not reached by tracks: {missing}")
+            start = net["connect"][0]
+            visited = {start}
+            q = deque([start])
+            while q:
+                cur = q.popleft()
+                for nxt in adj.get(cur, ()):
+                    if nxt not in visited:
+                        visited.add(nxt)
+                        q.append(nxt)
+            unreached = [pt for pt in net["connect"] if pt not in visited]
+            if unreached:
+                raise DRCError(
+                    f"Net '{net_id}' has disconnected track islands; pins {unreached} are not connected to {start}"
+                )
+
+    return {
+        "net_count": len(nets),
+        "pad_count": len(occupied),
+        "pin_count": len(pins),
+        "occupied": occupied,
+    }
+
+
+def simplify_polyline(pts):
+    """Collapse collinear intermediate grid steps into corner/endpoint vertices."""
+    if len(pts) <= 2:
+        return [list(p) for p in pts]
+    out = [list(pts[0])]
+    for i in range(1, len(pts) - 1):
+        p_prev, p_cur, p_next = pts[i - 1], pts[i], pts[i + 1]
+        if (p_prev[0] == p_cur[0] == p_next[0]) or (p_prev[1] == p_cur[1] == p_next[1]):
+            continue
+        out.append(list(p_cur))
+    out.append(list(pts[-1]))
+    return out
+
+
+def route_layout(raw_spec):
+    """
+    Orthogonal minimum-bend A* / Dijkstra Steiner auto-router for nets with 'connect' pins.
+    Preserves any existing manual 'tracks' as pre-routed seeds.
+    """
+    spec = copy.deepcopy(raw_spec)
+    norm = normalize_spec(spec)
+    cols, rows = norm["cols"], norm["rows"]
+    pins = norm["pins"]
+
+    nc_pads = {pt for pt, pinfo in pins.items() if pinfo["nc"]}
+    all_defined_pins = set(pins.keys())
+
+    # Map pin ownership
+    pin_owner = {}
+    for n in spec.get("nets", []):
+        for pt in n.get("connect", []):
+            pin_owner[(int(pt[0]), int(pt[1]))] = n["id"]
+
+    # Seed occupied pads from any pre-existing manual tracks
+    occupied = {}
+    net_trees = {}
+    for n in spec.get("nets", []):
+        nid = n["id"]
+        net_trees[nid] = set()
+        for poly in n.get("tracks", []):
+            for i in range(len(poly) - 1):
+                for pt in expand_seg(poly[i], poly[i + 1]):
+                    occupied[pt] = nid
+                    net_trees[nid].add(pt)
+
+    # Sort nets to route shortest/tightest signal nets first, larger power/ground buses after
+    def net_span_key(idx_and_net):
+        idx, n = idx_and_net
+        pts = [(int(p[0]), int(p[1])) for p in n.get("connect", [])]
+        if len(pts) < 2:
+            return (0, 0, idx)
+        cs = [c for c, _ in pts]
+        rs = [r for _, r in pts]
+        span = (max(cs) - min(cs)) + (max(rs) - min(rs))
+        return (len(pts), span, idx)
+
+    indexed_nets = sorted(enumerate(spec.get("nets", [])), key=net_span_key)
+    order = [idx for idx, _ in indexed_nets]
+    max_attempts = max(1, len(order) * 2)
+
+    for attempt in range(max_attempts):
+        trial_spec = copy.deepcopy(spec)
+        trial_occ = dict(occupied)
+        trial_trees = {k: set(v) for k, v in net_trees.items()}
+        failed_idx = None
+        last_err = None
+
+        for net_idx in order:
+            net = trial_spec["nets"][net_idx]
+            nid = net["id"]
+            targets = [(int(p[0]), int(p[1])) for p in net.get("connect", [])]
+            if len(targets) < 2:
+                continue
+
+            tree = set(trial_trees[nid])
+            net.setdefault("tracks", [])
+            if not tree:
+                tree.add(targets[0])
+                trial_occ[targets[0]] = nid
+
+            remaining = [t for t in targets if t not in tree]
+            target_set = set(targets)
+
+            while remaining:
+                rem_set = set(remaining)
+                pq = []
+                best_cost = {}
+                parent = {}
+                for s in tree:
+                    state = (s[0], s[1], 0, 0)
+                    pq.append((0, state))
+                    best_cost[state] = 0
+                    parent[state] = None
+
+                found_state = None
+                while pq:
+                    cost, state = heapq.heappop(pq)
+                    if cost > best_cost.get(state, float("inf")):
+                        continue
+                    c, r, dx, dy = state
+                    if (c, r) in rem_set and (dx != 0 or dy != 0):
+                        found_state = state
+                        break
+
+                    for ndx, ndy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        nc, nr = c + ndx, r + ndy
+                        if not (1 <= nc <= cols and 1 <= nr <= rows):
+                            continue
+                        npt = (nc, nr)
+                        if npt in nc_pads:
+                            continue
+                        if npt in trial_occ and trial_occ[npt] != nid:
+                            continue
+                        if npt in pin_owner and pin_owner[npt] != nid:
+                            continue
+                        if npt in all_defined_pins and npt not in target_set and pin_owner.get(npt) != nid:
+                            continue
+
+                        step_cost = 10
+                        if (dx, dy) != (0, 0) and (ndx, ndy) != (dx, dy):
+                            step_cost += 4
+                        ncost = cost + step_cost
+                        nstate = (nc, nr, ndx, ndy)
+                        if ncost < best_cost.get(nstate, float("inf")):
+                            best_cost[nstate] = ncost
+                            parent[nstate] = state
+                            heapq.heappush(pq, (ncost, nstate))
+
+                if found_state is None:
+                    failed_idx = net_idx
+                    last_err = f"Auto-router could not find a conflict-free path for net '{nid}' to {remaining}"
+                    break
+
+                path = []
+                cur = found_state
+                while cur is not None:
+                    path.append((cur[0], cur[1]))
+                    cur = parent[cur]
+                path.reverse()
+
+                for pt in path:
+                    trial_occ[pt] = nid
+                    tree.add(pt)
+                net["tracks"].append(simplify_polyline(path))
+                remaining = [t for t in remaining if t not in tree]
+
+            if failed_idx is not None:
+                break
+
+        if failed_idx is None:
+            return trial_spec
+
+        # Promote the blocked net to the front of the routing order and retry
+        order.remove(failed_idx)
+        order.insert(0, failed_idx)
+
+    raise DRCError(last_err or "Auto-router failed")
+
+
+def render_diagram(norm_spec, mirror_x=False, out_png="perfboard_top_view.png"):
+    cols = norm_spec["cols"]
+    rows = norm_spec["rows"]
+    nets = norm_spec["nets"]
+    pins = norm_spec["pins"]
+    modules = norm_spec["modules"]
+    overhangs = norm_spec["overhangs"]
+    axial_components = norm_spec["axial_components"]
+    photo_dir = norm_spec["photo_dir"]
+
+    SS = 2
+    PITCH = 88 * SS
+    MARGIN_L = 130 * SS
+    MARGIN_R = 130 * SS
+    MARGIN_T = 145 * SS
+    legend_rows = max(1, (len(nets) + 2) // 3)
+    MARGIN_B = max(240, 150 + legend_rows * 46) * SS
+
+    W = MARGIN_L + (cols + 1) * PITCH + MARGIN_R
+    H = MARGIN_T + (rows + 1) * PITCH + MARGIN_B
+
+    img = Image.new("RGBA", (W, H), (15, 20, 25, 255))
+    draw = ImageDraw.Draw(img, "RGBA")
+
+    f_title = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 26 * SS)
+    f_sub = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 17 * SS)
+    f_grid = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", 16 * SS)
+    f_mod_s = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 12 * SS)
+    f_pin = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", 11 * SS)
+    f_leg = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 14 * SS)
+
+    def gx(col):
+        c = (cols + 1 - col) if mirror_x else col
+        return int(MARGIN_L + c * PITCH)
+
+    def gy(row):
+        return int(MARGIN_T + row * PITCH)
+
+    title_main = norm_spec["title"]
+    title_sub = norm_spec["subtitle_solder"] if mirror_x else norm_spec["subtitle_top"]
+    draw.text((W // 2, 42 * SS), title_main, font=f_title, fill=(236, 239, 241, 255), anchor="mm")
+    draw.text(
+        (W // 2, 82 * SS),
+        title_sub,
+        font=f_sub,
+        fill=(129, 212, 250, 255) if not mirror_x else (255, 204, 128, 255),
+        anchor="mm",
+    )
+
+    # Green perfboard body
+    pcb_x1 = MARGIN_L + int(0.35 * PITCH)
+    pcb_y1 = MARGIN_T + int(0.35 * PITCH)
+    pcb_x2 = MARGIN_L + int((cols + 0.65) * PITCH)
+    pcb_y2 = MARGIN_T + int((rows + 0.65) * PITCH)
+    draw.rounded_rectangle(
+        [pcb_x1, pcb_y1, pcb_x2, pcb_y2],
+        radius=24 * SS,
+        fill=(18, 54, 34, 255),
+        outline=(46, 125, 50, 255),
+        width=4 * SS,
+    )
+
+    # Subtle grid lines
+    for c in range(1, cols + 1):
+        x = gx(c)
+        draw.line([(x, gy(1)), (x, gy(rows))], fill=(35, 82, 52, 130), width=1 * SS)
+    for r in range(1, rows + 1):
+        y = gy(r)
+        draw.line([(gx(1), y), (gx(cols), y)], fill=(35, 82, 52, 130), width=1 * SS)
+
+    # Module footprints & optional photo underlays on Top View
+    for m in modules:
+        c1, r1, c2, r2 = m["box"]
+        xs = sorted([gx(c1), gx(c2)])
+        ys = sorted([gy(r1), gy(r2)])
+        box = [xs[0], ys[0], xs[1], ys[1]]
+
+        photo_file = m.get("photo")
+        if not mirror_x and photo_file and photo_dir:
+            p_path = photo_file if os.path.isabs(photo_file) else os.path.join(photo_dir, photo_file)
+            if os.path.exists(p_path):
+                pim = Image.open(p_path).convert("RGBA")
+                if m.get("photo_rot"):
+                    pim = pim.rotate(m["photo_rot"], expand=True)
+                pim = pim.resize((xs[1] - xs[0], ys[1] - ys[0]), Image.Resampling.LANCZOS)
+                pim = ImageEnhance.Brightness(pim).enhance(0.55)
+                pim.putalpha(85)
+                img.alpha_composite(pim, (xs[0], ys[0]))
+
+        fr = m["fill_rgba"]
+        draw.rounded_rectangle(
+            box,
+            radius=12 * SS,
+            fill=fr if not mirror_x else (fr[0], fr[1], fr[2], 55),
+            outline=hex_to_rgba(m["border_hex"], 220),
+            width=3 * SS,
+        )
+
+    # Overhang features (e.g., USB-C port)
+    for oh in overhangs:
+        oc1, or1, oc2, or2 = oh["box"]
+        uxs = sorted([gx(oc1), gx(oc2)])
+        uys = sorted([gy(or1), gy(or2)])
+        draw.rounded_rectangle(
+            [uxs[0], uys[0], uxs[1], uys[1]],
+            radius=6 * SS,
+            fill=(176, 190, 197, 235),
+            outline=(236, 239, 241, 255),
+            width=2 * SS,
+        )
+        draw.text(
+            ((uxs[0] + uxs[1]) // 2, (uys[0] + uys[1]) // 2),
+            oh.get("label", "PORT"),
+            font=f_pin,
+            fill=(16, 32, 39, 255),
+            anchor="mm",
+        )
+
+    # Perfboard copper pads & drills
+    for c in range(1, cols + 1):
+        for r in range(1, rows + 1):
+            x, y = gx(c), gy(r)
+            pr = int(0.18 * PITCH)
+            hr = int(0.085 * PITCH)
+            draw.ellipse(
+                [x - pr, y - pr, x + pr, y + pr],
+                fill=(145, 112, 60, 255),
+                outline=(190, 152, 88, 255),
+                width=1 * SS,
+            )
+            draw.ellipse([x - hr, y - hr, x + hr, y + hr], fill=(10, 24, 15, 255))
+
+    # Glow layer for highlighted tracks
+    glow_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    glow_draw = ImageDraw.Draw(glow_layer, "RGBA")
+
+    for net in nets:
+        glow_col = hex_to_rgba(net["color"], 75)
+        for poly in net["tracks"]:
+            pts_px = [(gx(c), gy(r)) for c, r in poly]
+            glow_draw.line(pts_px, fill=glow_col, width=int(0.36 * PITCH), joint="curve")
+            for px, py in pts_px:
+                gr = int(0.18 * PITCH)
+                glow_draw.ellipse([px - gr, py - gr, px + gr, py + gr], fill=glow_col)
+
+    img = Image.alpha_composite(img, glow_layer)
+    draw = ImageDraw.Draw(img, "RGBA")
+
+    # Core tracks and pad solder dots
+    for net in nets:
+        core_col = hex_to_rgba(net["color"], 245)
+        for poly in net["tracks"]:
+            pts_px = [(gx(c), gy(r)) for c, r in poly]
+            draw.line(pts_px, fill=core_col, width=int(0.16 * PITCH), joint="curve")
+            for i in range(len(poly) - 1):
+                for cc, rr in expand_seg(poly[i], poly[i + 1]):
+                    px, py = gx(cc), gy(rr)
+                    dr = int(0.105 * PITCH)
+                    draw.ellipse(
+                        [px - dr, py - dr, px + dr, py + dr],
+                        fill=core_col,
+                        outline=(255, 255, 255, 210),
+                        width=1 * SS,
+                    )
+
+    # Axial components (resistors, diodes, jumpers)
+    for ax in axial_components:
+        c1, r1 = ax["from"]
+        c2, r2 = ax["to"]
+        x1, y1 = gx(c1), gy(r1)
+        x2, y2 = gx(c2), gy(r2)
+        draw.line([(x1, y1), (x2, y2)], fill=(225, 230, 235, 255), width=4 * SS)
+        mx, my = (x1 + x2) // 2, (y1 + y2) // 2
+        bw, bh = int(0.62 * PITCH), int(0.22 * PITCH)
+        draw.rounded_rectangle(
+            [mx - bw, my - bh, mx + bw, my + bh],
+            radius=6 * SS,
+            fill=(215, 204, 200, 250),
+            outline=hex_to_rgba(ax["color"], 255),
+            width=3 * SS,
+        )
+        draw.text((mx, my), ax["label"], font=f_pin, fill=(20, 20, 20, 255), anchor="mm")
+
+    # Module header banners
+    for m in modules:
+        if not m.get("banner_pos"):
+            continue
+        mc, mr = m["banner_pos"]
+        bx, by = gx(mc), gy(mr)
+        bhex = m["border_hex"]
+        draw.rounded_rectangle(
+            [bx - 92 * SS, by - 20 * SS, bx + 92 * SS, by + 20 * SS],
+            radius=6 * SS,
+            fill=(13, 17, 23, 215),
+            outline=hex_to_rgba(bhex, 220),
+            width=2 * SS,
+        )
+        draw.text((bx, by - 7 * SS), m["banner_title"], font=f_mod_s, fill=hex_to_rgba(bhex, 255), anchor="mm")
+        draw.text((bx, by + 9 * SS), m["banner_subtitle"], font=f_pin, fill=(207, 216, 220, 255), anchor="mm")
+
+    # Component pins & directional callout badges
+    offsets = {
+        "N": (0, -int(0.36 * PITCH)),
+        "S": (0, int(0.36 * PITCH)),
+        "E": (int(0.48 * PITCH), 0),
+        "W": (-int(0.48 * PITCH), 0),
+        "NE": (int(0.40 * PITCH), -int(0.32 * PITCH)),
+        "NW": (-int(0.40 * PITCH), -int(0.32 * PITCH)),
+        "SE": (int(0.40 * PITCH), int(0.32 * PITCH)),
+        "SW": (-int(0.40 * PITCH), int(0.32 * PITCH)),
+    }
+    mirror_pos_map = {"E": "W", "W": "E", "NE": "NW", "NW": "NE", "SE": "SW", "SW": "SE"}
+    for (c, r), pinfo in pins.items():
+        x, y = gx(c), gy(r)
+        pr = int(0.21 * PITCH)
+        pcol = hex_to_rgba(pinfo["color"], 255)
+        draw.ellipse(
+            [x - pr, y - pr, x + pr, y + pr],
+            fill=pcol,
+            outline=(255, 255, 255, 255),
+            width=2 * SS,
+        )
+        pos = pinfo.get("pos", "N")
+        eff_pos = mirror_pos_map.get(pos, pos) if mirror_x else pos
+        dx, dy = offsets.get(eff_pos, offsets["N"])
+        lx, ly = x + dx, y + dy
+        label = pinfo["label"]
+        bbox = draw.textbbox((lx, ly), label, font=f_pin, anchor="mm")
+        pad_x, pad_y = 4 * SS, 2 * SS
+        draw.rounded_rectangle(
+            [bbox[0] - pad_x, bbox[1] - pad_y, bbox[2] + pad_x, bbox[3] + pad_y],
+            radius=4 * SS,
+            fill=(13, 17, 23, 235),
+            outline=pcol,
+            width=1 * SS,
+        )
+        draw.text((lx, ly), label, font=f_pin, fill=(255, 255, 255, 255), anchor="mm")
+
+    # Column and Row coordinate headers on all 4 board edges
+    for c in range(1, cols + 1):
+        x = gx(c)
+        draw.text((x, gy(0.12)), f"C{c}", font=f_grid, fill=(144, 202, 249, 255), anchor="mm")
+        draw.text((x, gy(rows + 1.02)), f"C{c}", font=f_grid, fill=(144, 202, 249, 255), anchor="mm")
+    for r in range(1, rows + 1):
+        y = gy(r)
+        draw.text(
+            (gx(0.08 if not mirror_x else cols + 0.92), y),
+            f"R{r}",
+            font=f_grid,
+            fill=(144, 202, 249, 255),
+            anchor="mm",
+        )
+        draw.text(
+            (gx(cols + 0.92 if not mirror_x else 0.08), y),
+            f"R{r}",
+            font=f_grid,
+            fill=(144, 202, 249, 255),
+            anchor="mm",
+        )
+
+    # 3-column Net Legend at bottom
+    leg_y0 = gy(rows + 1.50)
+    col_w = (W - 2 * MARGIN_L) // 3
+    for idx, net in enumerate(nets):
+        lcol = idx % 3
+        lrow = idx // 3
+        lx = MARGIN_L + lcol * col_w + 10 * SS
+        ly = leg_y0 + lrow * (44 * SS)
+        sw_col = hex_to_rgba(net["color"], 255)
+        draw.rounded_rectangle(
+            [lx, ly - 10 * SS, lx + 36 * SS, ly + 10 * SS],
+            radius=5 * SS,
+            fill=sw_col,
+            outline=(255, 255, 255, 220),
+            width=1 * SS,
+        )
+        draw.text(
+            (lx + 48 * SS, ly),
+            f"{net['id']}: {net['description']}",
+            font=f_leg,
+            fill=(224, 230, 237, 255),
+            anchor="lm",
+        )
+
+    final_img = img.resize((W // SS, H // SS), Image.Resampling.LANCZOS).convert("RGB")
+    os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
+    final_img.save(out_png, quality=95)
+    return out_png
+
+
+def render_both_views(norm_spec, out_dir=".", prefix="perfboard"):
+    os.makedirs(out_dir, exist_ok=True)
+    top_png = os.path.join(out_dir, f"{prefix}_top_view.png")
+    solder_png = os.path.join(out_dir, f"{prefix}_solder_view.png")
+    render_diagram(norm_spec, mirror_x=False, out_png=top_png)
+    render_diagram(norm_spec, mirror_x=True, out_png=solder_png)
+    return top_png, solder_png
+
+
+def generate_markdown(norm_spec, top_png_rel="perfboard_top_view.png", solder_png_rel="perfboard_solder_view.png"):
+    cols = norm_spec["cols"]
+    rows = norm_spec["rows"]
+    lines = [
+        f"# {norm_spec['title']}",
+        "",
+        f"Grid dimensions: **`{cols} columns × {rows} rows`** (`2.54 mm` / `0.1\"` standard pitch).",
+        "",
+        "## Layout Diagrams",
+        "",
+        f"### 1. Top / Component-Side View (`Col 1 → Col {cols}` Left-to-Right)",
+        f"![Top Component-Side View](./{top_png_rel})",
+        "",
+        f"### 2. Bottom / Solder-Side View (`Col {cols} → Col 1` Mirrored for Bench Soldering)",
+        f"![Bottom Solder-Side View](./{solder_png_rel})",
+        "",
+        "---",
+        "",
+        "## Module & Pin Coordinate Table",
+        "",
+        "| Module | Pin Label | Grid (`Col, Row`) | Status |",
+        "|---|---|---|---|",
+    ]
+    for (c, r), pinfo in sorted(norm_spec["pins"].items(), key=lambda x: (x[1].get("module", ""), x[0][0], x[0][1])):
+        status = "NC (Unconnected)" if pinfo["nc"] else "Active"
+        lines.append(f"| {pinfo.get('module', 'Board')} | `{pinfo['label']}` | `({c}, {r})` | {status} |")
+
+    if norm_spec["axial_components"]:
+        lines.extend([
+            "",
+            "## Axial / Discrete Components",
+            "",
+            "| Component | From (`Col, Row`) | To (`Col, Row`) |",
+            "|---|---|---|",
+        ])
+        for ax in norm_spec["axial_components"]:
+            lines.append(f"| **{ax['label']}** | `{ax['from']}` | `{ax['to']}` |")
+
+    lines.extend([
+        "",
+        "## Net Track Routing Table",
+        "",
+        "| Net ID | Color | Description | Orthogonal Track Polylines (`(Col, Row)`) |",
+        "|---|---|---|---|",
+    ])
+    for net in norm_spec["nets"]:
+        poly_strs = [" -> ".join(f"({c},{r})" for c, r in poly) for poly in net["tracks"]]
+        lines.append(
+            f"| **`{net['id']}`** | `{net['color']}` | {net['description']} | {'<br>'.join(f'`[{s}]`' for s in poly_strs)} |"
+        )
+
+    lines.append("")
+    return "\n".join(lines)
+
+
+def cmd_render(args):
+    raw = load_spec_file(args.spec)
+    norm = normalize_spec(raw)
+    if not args.no_drc:
+        report = verify_drc(norm)
+        print(
+            f"DRC PASSED: 0 conflicts across {report['net_count']} nets, "
+            f"{report['pad_count']} routed pads, and {report['pin_count']} pins."
+        )
+    out_dir = args.out_dir or os.path.dirname(os.path.abspath(args.spec))
+    top_png, solder_png = render_both_views(norm, out_dir=out_dir, prefix=args.prefix)
+    print(f"Saved Top View:    {top_png}")
+    print(f"Saved Solder View: {solder_png}")
+    if args.markdown:
+        md_path = args.markdown if os.path.isabs(args.markdown) else os.path.join(out_dir, args.markdown)
+        md_text = generate_markdown(
+            norm,
+            top_png_rel=os.path.basename(top_png),
+            solder_png_rel=os.path.basename(solder_png),
+        )
+        with open(md_path, "w", encoding="utf-8") as f:
+            f.write(md_text)
+        print(f"Saved Build Sheet: {md_path}")
+
+
+def cmd_drc(args):
+    raw = load_spec_file(args.spec)
+    norm = normalize_spec(raw)
+    report = verify_drc(norm)
+    print(
+        f"DRC PASSED: 0 conflicts across {report['net_count']} nets, "
+        f"{report['pad_count']} routed pads, and {report['pin_count']} pins."
+    )
+
+
+def cmd_route(args):
+    raw = load_spec_file(args.spec)
+    raw.pop("_base_dir", None)
+    routed = route_layout(raw)
+    norm = normalize_spec(routed)
+    report = verify_drc(norm)
+    out_path = args.output or args.spec
+    with open(out_path, "w", encoding="utf-8") as f:
+        if out_path.endswith((".yaml", ".yml")):
+            if yaml is None:
+                raise RuntimeError("PyYAML is required to write .yaml files")
+            yaml.safe_dump(routed, f, sort_keys=False)
+        else:
+            json.dump(routed, f, indent=2)
+            f.write("\n")
+    print(
+        f"ROUTED & DRC PASSED ({report['net_count']} nets, {report['pad_count']} pads) -> {out_path}"
+    )
+
+
+def cmd_presets(_args):
+    for name, p in sorted(PRESETS.items()):
+        pin_summary = ", ".join(f"{pin['id']}({pin['dc']},{pin['dr']})" for pin in p["pins"])
+        print(f"{name:16s}  {p['title']} — {p['subtitle']}")
+        print(f"                  0° Anchor Pins: {pin_summary}")
+
+
+def cmd_init(args):
+    skeleton = {
+        "board": {
+            "cols": args.cols,
+            "rows": args.rows,
+            "title": f"Custom {args.cols}×{args.rows} Perfboard Layout",
+        },
+        "photo_dir": ".",
+        "modules": [
+            {"preset": "xiao-esp32c6", "anchor": [14, 14], "rotation": 180},
+        ],
+        "pins": {},
+        "axial_components": [],
+        "nets": [],
+    }
+    with open(args.spec, "w", encoding="utf-8") as f:
+        json.dump(skeleton, f, indent=2)
+        f.write("\n")
+    print(f"Initialized starter layout spec at {args.spec}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="perfboard-layout",
+        description="Design, DRC-verify, auto-route, and render 2.54mm perfboard layouts.",
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_render = sub.add_parser("render", help="Run DRC and render Top + Mirrored Solder PNG views")
+    p_render.add_argument("spec", help="Path to layout .json or .yaml file")
+    p_render.add_argument("--out-dir", help="Output directory for PNGs (defaults to spec directory)")
+    p_render.add_argument("--prefix", default="perfboard", help="Filename prefix (default: perfboard)")
+    p_render.add_argument("--markdown", help="Optional filename for generated Markdown build sheet")
+    p_render.add_argument("--no-drc", action="store_true", help="Skip DRC before rendering")
+    p_render.set_defaults(func=cmd_render)
+
+    p_drc = sub.add_parser("drc", help="Run Design Rule Check on a layout file")
+    p_drc.add_argument("spec", help="Path to layout .json or .yaml file")
+    p_drc.set_defaults(func=cmd_drc)
+
+    p_route = sub.add_parser("route", help="Auto-route orthogonal tracks for nets with 'connect' pins")
+    p_route.add_argument("spec", help="Path to layout .json or .yaml file")
+    p_route.add_argument("-o", "--output", help="Output file path (defaults to updating spec in-place)")
+    p_route.set_defaults(func=cmd_route)
+
+    p_presets = sub.add_parser("presets", help="List built-in breakout module presets")
+    p_presets.set_defaults(func=cmd_presets)
+
+    p_init = sub.add_parser("init", help="Create a starter layout .json file")
+    p_init.add_argument("spec", help="Path to new .json file")
+    p_init.add_argument("--cols", type=int, default=20, help="Grid columns (default: 20)")
+    p_init.add_argument("--rows", type=int, default=14, help="Grid rows (default: 14)")
+    p_init.set_defaults(func=cmd_init)
+
+    args = parser.parse_args(argv)
+    try:
+        args.func(args)
+    except DRCError as exc:
+        print(f"DRC ERROR: {exc}", file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()
