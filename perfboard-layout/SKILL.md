@@ -40,7 +40,7 @@ PB=~/.claude/skills/perfboard-layout/perfboard-layout
      (`Cols c+1 .. c+5`) ideal for routing signals vertically down from top-mounted breakouts and
      turning horizontally into the MCU pins.
 
-3. **Write `<project>/optimized_layout/layout.json` (or `.yaml`):**
+3. **Write `<project>/hardware/<family>/perfboard_<name>/layout.json` (or `.yaml`)** (the folder layout: `embedded/docs/topics/kicad-board-workflow.md` in the workspace):
    - Place modules using `preset` + `anchor: [col, row]` + `rotation: 0|90|180|270` (or custom inline
      `box` + `pins`).
    - Add discrete `axial_components` (resistors, diodes, jumpers) and off-board wire landings in
