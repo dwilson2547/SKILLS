@@ -35,13 +35,17 @@ Wireless debugging shows **two different ports**, and using the wrong one is not
 
 1. `$P status`: lists devices and mDNS services. If a device shows `device`, skip to step 4.
 2. Pairing is remembered across sessions, so usually only the **connect** port is needed (it
-   changes every time wireless debugging is toggled or the phone changes network). Ask the
-   user for "the IP:port on the main Wireless debugging screen (not the pairing dialog)".
-   `$P connect <ip:port>`.
+   changes every time wireless debugging is toggled or the phone changes network). Find it
+   yourself before asking: with the phone's IP (from the user, or the PC's subnet), probe
+   TCP 30000–50000 on it (a Python asyncio connect scan takes ~20 s). With the pairing dialog
+   closed, the one open port is the connect port: `$P connect <ip:port>`. (2026-12-07: found
+   33905 this way after mDNS listed nothing.) Only if that finds nothing, ask the user for
+   "the IP:port on the main Wireless debugging screen (not the pairing dialog)".
 3. Only if connect is refused/unauthorized: ask for **Pair device with pairing code**, then
    `$P pair <ip:port> <code>` and nothing else on that port. After pairing, adb may connect by
-   itself via mDNS; if `$P status` still shows nothing (mDNS often lists nothing here), ask for
-   the main-screen connect port and `$P connect` it.
+   itself via mDNS; if `$P status` still shows nothing (mDNS often lists nothing here), find
+   the connect port as in step 2. Don't cut `pair`'s output short: its last lines say
+   whether pairing worked.
 4. The phone has to be on the same WiFi as the PC. When the user turns WiFi off (e.g. a
    cellular test), adb is gone; the old port is refused afterwards, so get the new one.
 
