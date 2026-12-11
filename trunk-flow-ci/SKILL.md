@@ -8,7 +8,15 @@ description: 'Add or update GitHub Actions CI for a service or Helm chart follow
 Single `main` branch. PRs are the gate — tests and build run on PR open/update, image publish
 runs on merge to main. Each service owns its own workflow file.
 
-Reference implementations: `scrape_stack/services/*/github/workflows/ci.yml`
+**Workflow files only run from `.github/workflows/` at the repository root.** GitHub ignores a
+`.github/workflows/` folder anywhere else, without any warning. (2026-12-10: scrape-stack's eight
+per-service `ci.yml` files sat in service subfolders since the repo became a monorepo, never ran,
+and every image was built by hand as `:latest`.)
+
+Reference implementations:
+- monorepo: `web-scrapers/scrape-stack/.github/workflows/<component>.yml`, one file per image or
+  library, with path filters on its folder;
+- single-service repo: `web-scrapers/scrape-job-manager/.github/workflows/ci.yml`.
 
 ---
 
@@ -22,8 +30,10 @@ All workflows use the same two Docker Hub secrets (pre-configured at the repo or
 
 ## Service CI — `ci.yml`
 
-One per service, at `.github/workflows/ci.yml` within the service directory (or at the repo
-root for single-service repos).
+One per service, always in the repo root's `.github/workflows/`: `ci.yml` in a single-service
+repo; `<service>.yml` in a monorepo. In a monorepo, prefix every path in the filter with the
+service's folder (`services/<service>/**`) and give each build step that folder as its `context`
+and `file`.
 
 ```yaml
 name: <service>-ci
@@ -189,7 +199,8 @@ Every published image gets three tags:
 
 ## Rules
 
-- One `ci.yml` per service — do not share workflow files across services
+- One workflow file per service, in the repo root's `.github/workflows/` (never in a subfolder,
+  where GitHub silently ignores it) — do not share workflow files across services
 - Path filtering is required — CI should not run when unrelated files change
 - PR job builds but never pushes — publish only on merge to main
 - Helm chart version must be bumped before merge — the CI enforces this
