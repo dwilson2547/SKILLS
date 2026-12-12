@@ -59,8 +59,16 @@ $P shot /path/to/screen.png   # then Read the PNG to see the screen
 $P tap <x> <y>                # device pixels
 ```
 
-- Screenshots read back scaled (the S21 is 1080x2400, shown at 900x2000): **multiply what you
-  see by the stated factor (1.20) before `tap`**.
+- **Never read the screen from screenshots when you can dump it.** Pixel-read text is unreliable:
+  on 2026-12-12 a whole canstream verification went astray on misread dates and numbers. Use
+  `adb shell uiautomator dump /sdcard/ui.xml` + `adb shell cat` and parse the `text=` and `bounds=`
+  attributes (Compose exposes them); derive tap coordinates from the bounds, not from eyeballing
+  the image. Screenshots are for what the dump can't show (map canvas contents).
+- Screenshots may come back **full resolution** (1080x2400) or scaled (shown at 900x2000): check the
+  PNG's actual size first, and scale coordinates only if it is scaled.
+- A cold start can render the app's signed-out branch for a moment while auth loads from storage
+  (2026-12-12: canstream showed "Sign in" briefly without ever being signed out). Wait and re-dump
+  before treating it as a sign-out.
 - Tapping the user's UI is fine for verifying your own feature (start a capture, press a
   button you built). Ask before anything that signs out, deletes, or forgets state.
 - `libpenguin.so not found` in logcat is Samsung system noise.
