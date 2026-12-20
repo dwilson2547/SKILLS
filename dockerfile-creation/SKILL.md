@@ -5,7 +5,7 @@ description: 'Create, fix, or improve Dockerfiles. Use when writing a new Docker
 
 # Dockerfile Creation
 
-**Docker registry endpoint is always Docker Hub.**
+**Registry:** Docker Hub for public images; GitHub Container Registry (`ghcr.io`) for images that must stay private (trunk-flow-ci, *Private images*).
 
 A Dockerfile is not complete until it has been built and the resulting container verified to run correctly.
 

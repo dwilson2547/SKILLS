@@ -223,6 +223,22 @@ and fix them before declaring done.
 
 ---
 
+## Step 7 — Standards and Review
+
+Repairs are code changes, so the *Engineering standards* in feature-development apply:
+
+- **System fit:** a fixed API contract may have other consumers (another UI, a CLI, an MCP
+  tool, a script). Find them and update them, or list them as follow-ups.
+- **Tests:** an endpoint added or changed during repair gets a real-world test against the
+  real database (testcontainers) and a failure case for the bad payload that broke it.
+
+Before declaring done, run `code-review` at medium for correctness, then `code-quality-review` on
+the repair diff, as in feature-development step 3b. Repairs made under time pressure are exactly
+where duplicate imports and half-applied edits creep in. Re-run the workflows the review fixes
+touched (Step 3).
+
+---
+
 ## What Good Looks Like
 
 A successful repair session produces:

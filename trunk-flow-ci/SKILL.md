@@ -26,6 +26,21 @@ All workflows use the same two Docker Hub secrets (pre-configured at the repo or
 - `DOCKERHUB_USERNAME`
 - `DOCKERHUB_TOKEN`
 
+### Private images: GHCR
+
+Docker Hub's free plan allows one private repository, so an image that must stay private goes to
+GitHub Container Registry instead, published by the repo's own workflow. It needs no Docker Hub
+secrets. Differences from the service template below:
+
+- The image job gets `permissions:` `contents: read` and `packages: write`.
+- Log in with `docker/login-action` using `registry: ghcr.io`, `username: ${{ github.actor }}`,
+  `password: ${{ secrets.GITHUB_TOKEN }}`.
+- Tag as `ghcr.io/${{ github.repository }}:<tag>`, with the same tag set (sha, date, latest).
+- After the first push, confirm an anonymous pull is refused.
+- The cluster pulls with an image pull secret. The user creates its token, never an agent.
+
+Working example: `tools/megavpn-proxy/.github/workflows/ci.yml`.
+
 ---
 
 ## Service CI — `ci.yml`

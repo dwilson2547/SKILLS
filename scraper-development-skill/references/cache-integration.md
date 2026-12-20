@@ -47,7 +47,7 @@ REQUEST_AUTH_SERVER_URL = os.environ.get(
 CACHE_MAX_AGE_SECONDS = int(os.environ.get("CACHE_MAX_AGE_SECONDS", str(23 * 3600)))
 ```
 
-Use a stable lowercase `CLIENT_NAME` for every scraper (for example `"pyp"` or `"rockauto_parts"`).
+Use a stable lowercase `CLIENT_NAME` for every scraper (for example `"yard_inventory"` or `"parts_catalog"`).
 
 ---
 
