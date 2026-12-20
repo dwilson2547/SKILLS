@@ -43,7 +43,15 @@ Run a quick smoke test appropriate to the image:
   echo "Exit: $?"
   ```
 
-Only declare the Dockerfile complete once both the build and smoke test pass.
+Only declare the Dockerfile complete once both the build and smoke test pass and step 4 is done.
+
+### 4. Fit and review
+
+- Follow the *Engineering standards* in feature-development: find what else depends on the image
+  (compose files, Helm charts, the CI that builds and tags it, docs that show how to run it) and
+  update it in the same piece of work, or list it as a follow-up.
+- Before reporting, run `code-review` at medium for correctness, then `code-quality-review` on the
+  final diff, as in feature-development step 3b. After any fix, rebuild and re-run the smoke test.
 
 ---
 

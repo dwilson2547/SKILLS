@@ -5,8 +5,8 @@ description: >
   then choose an extraction strategy, then generate the scraper. Use whenever the user wants to
   extract structured data from a website, scrape a URL, pull data from a page, or asks how to get
   data out of a site — the investigation phase is the right start even for seemingly simple sites.
-  Requires the Playwright MCP. Scrape-stack doctrine (caching, permits, rate limiting) is in the
-  skill body and references/, not here.
+  Requires the Playwright MCP. Scrape-stack doctrine (caching, permits, rate limiting, egress) is
+  in the skill body and references/, not here.
 ---
 
 # Web Scraper Development Skill
@@ -19,8 +19,9 @@ that break on the first edge case.
 
 ## Non-negotiable Rules
 
-These apply to every scraper regardless of type. Read `references/cache-integration.md` and
-`references/rate-limiting.md` for full implementation details.
+These apply to every scraper regardless of type. Read `references/cache-integration.md`,
+`references/rate-limiting.md`, and `references/egress-and-volume.md` for full implementation
+details.
 
 | Rule | Short form |
 |------|-----------|
@@ -31,6 +32,9 @@ These apply to every scraper regardless of type. Read `references/cache-integrat
 | **Request authorization** | Wrap target-site requests in `with request_auth.acquire(DOMAIN) as permit:` and report the real status code. |
 | **Permit scope** | Request-auth wraps target-site requests only — not webcache/imgcache/vidcache/filecache calls. |
 | **No local backoff layer** | Do not create `backoff.json` or a second rate-limiter that competes with request-auth. |
+| **Volume budget at recon** | Estimate the total target-site request count from recon data before writing code. Sustained/high-volume (10k+) jobs must not run on home-IP egress and need user sign-off on the estimate. See `references/egress-and-volume.md`. |
+| **Egress on the fetch layer only** | Proxy routing (when it exists) applies to outbound target-site fetches — never between the scraper and the cache services. No private `proxies=` in scraper code. |
+| **Shared render is one-off only** | webcache `/render` (shared browserless) is for one-off scrapes and small batches. Long-term or high-volume scrapers run their own dedicated browser or stack. |
 | **Incremental saves** | Write and flush each record as scraped. Never batch-write at the end. |
 
 ---
@@ -62,13 +66,15 @@ Before writing a single line of scraper code, use Playwright MCP to thoroughly u
 **Playwright is always the starting point** — the question is whether you can simplify down to
 `requests` after capturing a working browser request, not whether you need Playwright at all.
 
-The goal is to answer five key questions:
+The goal is to answer six key questions:
 
 1. What request loads the target data, and what does it look like exactly?
 2. Can that request be replayed with `requests` using the captured headers/cookies?
 3. What selectors reliably identify the target data?
 4. How does pagination or infinite scroll work?
 5. Are there auth, rate-limiting, or bot-detection mechanisms?
+6. How many target-site requests does the **completed job** represent, and what egress will
+   carry them? (Volume budget — see `references/egress-and-volume.md`)
 
 ### Investigation Checklist
 
@@ -147,6 +153,16 @@ Watch for:
 - CAPTCHAs → delays, stealth headers, or bypass service
 - `403` / `429` → auth / rate-limit / bot block; see `references/rate-limiting.md`
 - Cloudflare challenge pages → `playwright-stealth` or Camoufox
+
+#### 8. Volume Budget (mandatory)
+
+Estimate the total target-site request count for the completed job from the recon data (tree
+size × pages per node, listings per page, media per listing) and record the arithmetic. Note
+that the egress path carries that volume — clean replay 200s during recon are not volume
+clearance. If the estimate lands in the sustained/high-volume band of
+`references/egress-and-volume.md`, the job needs proxy-routed or dedicated egress plus explicit
+user sign-off **before the first run**, and a recurring job must not use the shared webcache
+`/render` path.
 
 ---
 
@@ -230,10 +246,24 @@ On exit, log the failure mode rather than just crashing:
 | Error type | Cause | Repair action |
 |------------|-------|---------------|
 | Empty results, no HTTP error | Selector drift | Recon → selector patch |
-| 403 / 429 | Auth / rate-limit / bot block | See rate-limiting.md and verify permit usage |
+| 403 / 429 | Auth / rate-limit / bot block | See rate-limiting.md, verify permit usage, and check `references/egress-and-volume.md` — a block after sustained volume means the egress IP is burned, not that the pacing was wrong |
 | CAPTCHA page | Bot detection | Stealth headers, delay increase |
 | Schema mismatch | Output fields missing | Recon → field map update |
 | Timeout | JS change / site slowdown | Wait condition update |
+
+### Standards and Review (required)
+
+The *Engineering standards* in feature-development apply to scrapers too:
+
+- **System fit:** the scraper's deployment (its Scraper manifest), its request-auth domain and
+  the project README change with it, or are listed as follow-ups.
+- **Data access:** a scraper that writes to a database goes through the project's ORM.
+- **Tests:** unit tests of the parsing against fixtures saved during recon; a real-world run, a
+  short run against the live site through the caches and request-auth, inside the volume budget;
+  and failure cases (an empty page from selector drift, a 403/429, a schema mismatch), each
+  classified as in the table above.
+- **Reviews:** before delivering, run `code-review` at medium for correctness, then
+  `code-quality-review` on the final diff, as in feature-development step 3b.
 
 ---
 
@@ -241,11 +271,14 @@ On exit, log the failure mode rather than just crashing:
 
 After completing all three phases, deliver:
 
-1. **Investigation Summary** — answers to the 7 checklist items above, with selector output
-   as evidence
+1. **Investigation Summary** — answers to the 8 checklist items above, with selector output
+   as evidence, including the volume-budget estimate with its arithmetic and the egress/render
+   path decision
 2. **Strategy Decision** — which sub-skill and why, with trade-offs noted
 3. **Complete Scraper Code** — runnable, using scrape-stack cache clients and request-auth by default
 4. **Usage Instructions** — how to run it, output file produced, parameters to adjust
+5. **Review Notes** — what the two review passes changed, and the quality recommendations left
+   for the user
 
 ---
 

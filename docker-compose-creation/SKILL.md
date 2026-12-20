@@ -101,6 +101,15 @@ docker compose logs -f <service>
 ```
 ```
 
+### 6. Fit and review
+
+- Follow the *Engineering standards* in feature-development: find what else depends on the stack
+  (env files, the images it builds, a Helm chart or other compose files sharing its ports and
+  volumes, docs that show how to run it) and update it in the same piece of work, or list it as a
+  follow-up.
+- Before reporting, run `code-review` at medium for correctness, then `code-quality-review` on the
+  final diff, as in feature-development step 3b. After any fix, bring the stack up again (step 4).
+
 ---
 
 ## Authoring Guidelines
