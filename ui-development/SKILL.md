@@ -107,7 +107,9 @@ exists on disk for the current workflow.
 Take the next unverified workflow. Implement it completely: happy path, empty state, error
 state, success feedback. Then verify it works before moving to the next one.
 
-Verification means running the dev server and confirming the workflow completes end-to-end.
+Verification means running the app and confirming the workflow completes end-to-end: the dev
+server and a browser for a web UI (playwright-testing), the installed build on a device for an
+Android app (android-device).
 Record the result in `.ui_dev_state.md`: `pass` or `fail — <reason>`. Do not advance to the
 next workflow until the current one passes.
 
@@ -116,6 +118,17 @@ you are unsure if a change took effect — stop and ask the user.** Do not guess
 it as passed if you did not confirm it.
 
 Repeat Step 3 for every workflow on the list.
+
+---
+
+## Engineering Standards and Review
+
+The *Engineering standards* in feature-development apply to UI work too: fit the change into the
+system, prefer the ORM over raw SQL, and test with unit, real-world and failure cases.
+
+Before the PR or the final report, run the same two review passes as feature-development step 3b:
+`code-review` at medium for correctness, then `code-quality-review` on the final diff. Re-run the
+verification of the workflows the fixes touched.
 
 ---
 

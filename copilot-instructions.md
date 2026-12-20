@@ -4,7 +4,7 @@
 
 This repository is the source of truth for custom skills.
 
-- Update files in `~/documents/workspace/SKILLS/`
+- Update files in `~/documents/workspace/meta/SKILLS/`
 - Do **not** edit `~/.agents/skills/` directly
 - Do **not** edit `~/.claude/skills/` directly
 
@@ -16,22 +16,11 @@ install locations, not authoring locations.
 After adding, renaming, moving, or deleting skills in this repository, re-run:
 
 ```bash
-cd ~/documents/workspace/SKILLS
+cd ~/documents/workspace/meta/SKILLS
 ./install_skill_symlinks.sh
 ```
 
 Use `./install_skill_symlinks.sh --dry-run` first if you want to preview link changes.
-
-## Project-backed skills
-
-Some skills live inside larger project repositories vendored into this repo, for example:
-
-- `ai_notes_server`
-- `context-store`
-- `ai_tool_docs`
-
-For those skills, update the files under their paths inside this repository, not any older copy
-outside `SKILLS/`.
 
 ## Editing rule
 
