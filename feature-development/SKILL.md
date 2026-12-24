@@ -70,10 +70,13 @@ finished work against, so it has to be written down, not held in your head.
 The list includes the companion changes found by asking how the change fits the system
 (*Engineering standards*): the caller to update, the migration, the chart value, the doc.
 
-**If that list runs past a handful of files, or the change crosses a module, schema, or public
-interface boundary — say so and get agreement before writing code.** Name what makes it large and
-describe the approach in a few sentences. That is the whole escalation: a paragraph in the
-conversation, not a spec document and not subagents.
+**Get agreement on the approach before large work**: when the list runs past a handful of files, or
+the change crosses a module, schema, or public interface boundary. Describe the approach in a few
+sentences and say what it replaces. That is the whole escalation: a paragraph in the conversation,
+not a spec document and not subagents.
+
+**Never pick a smaller solution to avoid asking.** Size decides whether to ask, not which solution to
+propose. Propose the best one, even if it rewrites half the project.
 
 If you discover mid-implementation that this applies, stop and raise it then. That is not a
 failure; continuing quietly is.
